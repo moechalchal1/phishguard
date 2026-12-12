@@ -1,0 +1,341 @@
+"""PhishGuard: Streamlit interface for the existing phishing URL classifier.
+Place this file beside your own phishing_url_model.pkl. No training or URL visits.
+"""
+import csv
+import io
+import ipaddress
+import re
+from datetime import datetime, timezone, timedelta
+from html import escape
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+import joblib
+import pandas as pd
+import streamlit as st
+
+# Change this to the name already used on your original website.
+DEVELOPER_NAME = "Moe Chal Chal"
+MODEL_PATH = Path(__file__).resolve().with_name("phishing_url_model.pkl")
+# The evaluation counts reported for the final notebook in this conversation.
+# Update these if you retrain or evaluate using another test set.
+TP, FN, FP, TN = 19940, 164, 1, 26969
+TOTAL = TP + FN + FP + TN
+ACCURACY = (TP + TN) / TOTAL
+PRECISION = TP / (TP + FP)
+RECALL = TP / (TP + FN)
+F1 = 2 * PRECISION * RECALL / (PRECISION + RECALL)
+PAGES = {"Home": "🏠", "URL Scanner": "🔍", "Scan History": "🕒", "Model Performance": "📊", "Safety Tips": "🛡️", "Feedback": "💬", "About": "ℹ️"}
+
+st.set_page_config(page_title="PhishGuard | URL Detection", page_icon="🛡️", layout="wide", initial_sidebar_state="expanded")
+st.markdown("""
+<style>
+.stApp {background:#fff5f9; color:#500724;}
+[data-testid="stAppViewContainer"] {background:#fff5f9;}
+[data-testid="stHeader"] {background:rgba(255,245,249,.96);}
+[data-testid="stToolbar"] svg, [data-testid="stHeader"] svg {color:#831843;}
+[data-testid="stSidebar"] {background:#fce7f3; border-right:1px solid #f3b9d1;}
+.stApp h1,.stApp h2,.stApp h3,.stApp h4,.stApp p,.stApp label {color:#500724;}
+.stApp [data-testid="stCaptionContainer"] p {color:#79536a;}
+[data-testid="stSidebar"] [role="radiogroup"] {gap:7px;}
+[data-testid="stSidebar"] [role="radiogroup"] label {padding:8px 10px;border-radius:9px;background:#fff5f9;}
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {background:#be185d;}
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p {color:white !important;font-weight:700;}
+[data-testid="stSidebar"] [role="radiogroup"] label p {color:#831843;font-size:15px;}
+.stTextInput input,.stTextArea textarea {background:white !important;color:#500724 !important;}
+.stTextInput input::placeholder,.stTextArea textarea::placeholder {color:#98677d !important;}
+[data-baseweb="input"],[data-baseweb="textarea"],[data-baseweb="select"] > div {background:white !important;color:#500724 !important;border-color:#f3b9d1 !important;}
+[data-baseweb="select"] span,[data-baseweb="select"] svg {color:#500724 !important;}
+[data-baseweb="popover"] [role="listbox"] {background:white !important;color:#500724 !important;}
+[data-baseweb="popover"] [role="option"] {background:white;color:#500724;}
+.stButton > button,.stDownloadButton > button,[data-testid="stFormSubmitButton"] button {background:#be185d;color:white;border:1px solid #be185d;border-radius:10px;min-height:43px;font-weight:700;}
+.stButton > button p,.stDownloadButton > button p,[data-testid="stFormSubmitButton"] button p {color:white !important;}
+.stButton > button:hover,.stDownloadButton > button:hover,[data-testid="stFormSubmitButton"] button:hover {background:#9d174d;color:white;border-color:#9d174d;}
+.stButton > button:disabled,.stDownloadButton > button:disabled {opacity:.5;}
+[data-testid="stAlert"] {background:#fff0d4;}
+[data-testid="stAlert"] p {color:#632e0c !important;}
+[data-testid="stMetric"] {background:white;border:1px solid #f3c7db;padding:16px;border-radius:14px;}
+[data-testid="stMetricValue"] {color:#831843;}
+[data-testid="stMetricLabel"] {color:#500724;}
+[data-testid="stForm"] {border:1px solid #f3c7db;border-radius:14px;background:#fffafd;}
+.block-container {max-width:1160px;padding-top:3rem;padding-bottom:2rem;}
+.pg-brand {background:#831843;color:white;border-radius:14px;padding:18px 22px;margin-bottom:22px;}
+.pg-brand strong {font-size:25px;letter-spacing:-.5px;}
+.pg-brand small {color:#fbcfe8;display:block;margin-top:3px;}
+.pg-hero {background:linear-gradient(125deg,#831843,#be185d);padding:34px 30px;border-radius:20px;color:white;box-shadow:0 9px 30px #83184318;margin-bottom:15px;}
+.pg-hero h1 {color:white !important;font-size:clamp(29px,4vw,48px);margin:8px 0 10px;line-height:1.15;}
+.pg-hero p {color:#fce7f3 !important;font-size:17px;max-width:600px;}
+.pg-eyebrow {color:#fbcfe8;font-size:13px;letter-spacing:1.4px;font-weight:bold;}
+.pg-card {background:white;border:1px solid #f3c7db;border-radius:14px;padding:18px;margin:6px 0 10px;}
+.pg-card b {color:#831843;font-size:17px;}
+.pg-muted {color:#79536a;font-size:13px;}
+.pg-warning {background:#fee2e2;border:2px solid #dc2626;border-radius:16px;padding:23px;text-align:center;margin:14px 0;}
+.pg-warning .big {font-size:clamp(32px,5vw,48px);font-weight:850;color:#991b1b;line-height:1.2;}
+.pg-warning .sub {font-size:22px;font-weight:750;color:#991b1b;margin:9px 0;}
+.pg-warning .body {color:#7f1d1d;font-size:15px;}
+.pg-ok {background:#dcfce7;border:1px solid #86efac;border-radius:14px;padding:22px;text-align:center;color:#166534;margin:14px 0;}
+.pg-ok strong {font-size:23px;}
+.pg-http {background:#fef3c7;border:1px solid #f59e0b;border-radius:12px;padding:16px;color:#92400e;margin:12px 0;}
+.pg-http strong {font-size:18px;}
+.pg-record {background:white;border:1px solid #f3c7db;border-radius:12px;padding:14px 16px;margin:8px 0;overflow-wrap:anywhere;}
+.pg-record .url {font-size:15px;font-weight:650;color:#500724;margin-bottom:9px;}
+.pg-record .time {color:#79536a;font-size:12px;}
+.pg-tag {display:inline-block;font-size:12px;font-weight:700;border-radius:20px;padding:4px 10px;margin-right:7px;margin-bottom:5px;}
+.pg-chart {display:grid;grid-template-columns:minmax(72px,1fr) repeat(2,minmax(75px,1fr));gap:5px;max-width:650px;margin:10px auto;align-items:stretch;}
+.pg-chart div {padding:13px 6px;text-align:center;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:14px;}
+.pg-chart .axis {color:#831843;font-weight:700;}
+.pg-chart .hit {background:#be185d;color:white;font-size:23px;font-weight:750;min-height:95px;}
+.pg-chart .miss {background:#fce7f3;color:#831843;font-size:23px;font-weight:750;min-height:95px;}
+.pg-scoretrack {background:#f3c7db;border-radius:20px;height:10px;overflow:hidden;margin:9px 0;}
+.pg-scorefill {height:10px;border-radius:20px;background:#be185d;}
+.pg-footer {text-align:center;font-size:12px;color:#79536a;border-top:1px solid #f3c7db;margin-top:30px;padding:18px 0;}
+</style>
+""", unsafe_allow_html=True)
+
+
+def html(content):
+    st.markdown(content, unsafe_allow_html=True)
+
+
+@st.cache_resource
+def load_model(path, mtime):
+    # Only load the trusted model file you created locally. Pickle is executable.
+    return joblib.load(path)
+
+
+def validate_url(raw):
+    """Check syntax only, without visiting the address or resolving DNS."""
+    raw = raw.strip()
+    if not raw:
+        raise ValueError("Please enter a website URL.")
+    if len(raw) > 8192:
+        raise ValueError("URL is too long. Maximum: 8,192 characters.")
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in raw):
+        raise ValueError("A URL must not contain spaces or control characters.")
+    try:
+        p = urlsplit(raw)
+        host = p.hostname
+        port = p.port
+    except ValueError:
+        raise ValueError("Please enter a valid website address.") from None
+    if p.scheme.lower() not in ("http", "https") or not host:
+        raise ValueError("Enter a full URL beginning with http:// or https://.")
+    if "\\" in p.netloc:
+        raise ValueError("The website address contains an invalid character.")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            labels = host.rstrip(".").encode("idna").decode("ascii").split(".")
+        except UnicodeError:
+            raise ValueError("The website address is invalid.") from None
+        if len(labels) < 2 or len(host) > 253 or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", x) for x in labels):
+            raise ValueError("Enter a valid domain name or IP address.")
+    # Store only origin, not private path, query, fragment, or login credentials.
+    shown_host = f"[{host}]" if ":" in host else host
+    origin = urlunsplit((p.scheme.lower(), shown_host + (f":{port}" if port is not None else ""), "", "", ""))
+    return raw, origin, p.scheme.lower() == "http"
+
+
+def local_time():
+    return datetime.now(timezone(timedelta(hours=6, minutes=30))).strftime("%d %b %Y, %I:%M:%S %p MMT")
+
+
+def csv_text(records):
+    if not records:
+        return ""
+    out = io.StringIO(newline="")
+    writer = csv.DictWriter(out, fieldnames=list(records[0].keys()))
+    writer.writeheader()
+    for record in records:
+        # Prevent spreadsheet formula interpretation of user-provided text.
+        writer.writerow({k: "'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v for k, v in record.items()})
+    return out.getvalue().encode("utf-8-sig")
+
+
+for key, default in (("pg_page", "Home"), ("pg_history", []), ("pg_last", None), ("pg_feedback", []), ("pg_clear", False)):
+    if key not in st.session_state:
+        st.session_state[key] = default
+
+
+def go_to(page):
+    st.session_state.pg_page = page
+
+
+def clear_history():
+    st.session_state.pg_history = []
+    st.session_state.pg_last = None
+    st.session_state.pg_clear = False
+    st.session_state.pop("pg_url", None)
+    st.session_state.pop("pg_search", None)
+
+
+def page_home():
+    html('''<div class="pg-hero"><div class="pg-eyebrow">🛡️ CYBERSECURITY • MACHINE LEARNING</div><h1>Think Before You Click.</h1><p>Analyse suspicious website addresses before visiting them. PhishGuard uses machine learning to identify URL patterns associated with phishing.</p></div>''')
+    st.button("🔍 Start URL Scan →", on_click=go_to, args=("URL Scanner",), use_container_width=True)
+    a,b,c = st.columns(3)
+    a.metric("Test accuracy", f"{ACCURACY:.2%}")
+    b.metric("Cleaned URL records", "235,370")
+    c.metric("Test URLs", f"{TOTAL:,}")
+    st.caption("Reported results from the project's final notebook; not a guarantee of performance on new websites.")
+    st.subheader("How it works")
+    for heading, body in [("01 · Enter a URL", "Paste a full HTTP or HTTPS website address into the scanner."), ("02 · Analyse URL patterns", "The saved TF-IDF and Logistic Regression model processes the URL text."), ("03 · Review your result", "Read the model prediction and any HTTP warning before deciding what to do.")]:
+        html(f'<div class="pg-card"><b>{heading}</b><br><span class="pg-muted">{body}</span></div>')
+
+
+def show_prediction(record):
+    if record["HTTP Warning"] == "Yes":
+        html('<div class="pg-http"><strong>⚠️ Insecure HTTP Connection!</strong><br>This URL uses HTTP, which does not provide transport encryption. HTTP alone does not prove phishing.</div>')
+    st.subheader("🤖 Machine Learning Result")
+    if record["Prediction"] == "Potential Phishing":
+        html('''<div class="pg-warning"><div class="big">⚠️ WARNING!</div><div class="sub">Potential Phishing URL Detected!</div><div class="body">This URL may be dangerous. Do not enter passwords, bank details, or personal information. Verify the website independently before visiting.</div></div>''')
+    else:
+        html('<div class="pg-ok"><strong>✅ Legitimate URL Detected!</strong><br>Predicted legitimate by the model.</div>')
+    score = record["Model score"]
+    if isinstance(score, (int,float)):
+        html(f'<div class="pg-card"><b>Model score: {score:.1f}%</b><div class="pg-scoretrack"><div class="pg-scorefill" style="width:{score:.4f}%"></div></div><span class="pg-muted">Estimated probability for the predicted class, not a verified probability of safety.</span></div>')
+    st.caption("The scanner analyses URL text only. It does not visit websites, check certificates, or guarantee safety.")
+
+
+def page_scanner():
+    st.title("🔍 URL Security Scanner")
+    st.write("Analyse a website address before visiting.")
+    with st.form("pg_scan_form", clear_on_submit=False):
+        raw = st.text_input("Enter Website URL:", placeholder="https://www.example.com", key="pg_url", max_chars=8192)
+        submit = st.form_submit_button("🔍 Check URL", use_container_width=True)
+    if submit:
+        st.session_state.pg_last = None
+        try:
+            url, origin, is_http = validate_url(raw)
+        except ValueError as exc:
+            st.warning(str(exc))
+        else:
+            try:
+                model = load_model(str(MODEL_PATH), MODEL_PATH.stat().st_mtime_ns)
+                predicted = model.predict([url])[0]
+                if predicted not in (0,1):
+                    raise ValueError("Unexpected class")
+                score = "Not available"
+                if hasattr(model, "predict_proba"):
+                    probs = model.predict_proba([url])[0]
+                    score = float(probs[list(model.classes_).index(predicted)]) * 100
+                record = {"Website origin": origin, "Prediction": "Potential Phishing" if predicted == 0 else "Legitimate", "HTTP Warning": "Yes" if is_http else "No", "Model score": score, "Scanned at": local_time()}
+                st.session_state.pg_last = record
+                st.session_state.pg_history = (st.session_state.pg_history + [record])[-200:]
+            except FileNotFoundError:
+                st.error("Model file missing. Put phishing_url_model.pkl next to this Python file.")
+            except Exception:
+                st.error("Prediction failed. Check the saved model and installed library versions.")
+    if st.session_state.pg_last is not None:
+        show_prediction(st.session_state.pg_last)
+    st.caption("History retains up to 200 scans in this browser session. Only the website origin is recorded, not the path, query or fragment. Do not submit private links or credentials.")
+    st.button("View Scan History →", on_click=go_to, args=("Scan History",), use_container_width=True)
+
+
+def page_history():
+    st.title("🕒 Scan History")
+    st.write("Review and manage your previous URL scans.")
+    records = st.session_state.pg_history
+    a,b,c,d = st.columns(4)
+    a.metric("Total Scans", len(records))
+    b.metric("Legitimate", sum(r["Prediction"] == "Legitimate" for r in records))
+    c.metric("Potential Phishing", sum(r["Prediction"] == "Potential Phishing" for r in records))
+    d.metric("HTTP Warnings", sum(r["HTTP Warning"] == "Yes" for r in records))
+    st.subheader("Recent Scans")
+    a,b = st.columns([2,1])
+    search = a.text_input("Search URL", placeholder="Search by domain...", key="pg_search")
+    selected = b.selectbox("Filter result", ["All results", "Legitimate", "Potential Phishing", "HTTP Warnings"])
+    shown = [r for r in reversed(records) if search.strip().lower() in r["Website origin"].lower() and (selected == "All results" or r["Prediction"] == selected or (selected == "HTTP Warnings" and r["HTTP Warning"] == "Yes"))]
+    if not shown:
+        html('<div class="pg-card"><b>No matching scan records.</b><br><span class="pg-muted">Use the URL Scanner to add your first result, or change the filter.</span></div>')
+    for r in shown:
+        phishing = r["Prediction"] == "Potential Phishing"
+        tag = '<span class="pg-tag" style="background:#fee2e2;color:#991b1b">⚠ Potential Phishing</span>' if phishing else '<span class="pg-tag" style="background:#dcfce7;color:#166534">✓ Legitimate</span>'
+        http = '<span class="pg-tag" style="background:#fef3c7;color:#92400e">⚠ HTTP warning</span>' if r["HTTP Warning"] == "Yes" else ""
+        score = f' · Model score {r["Model score"]:.1f}%' if isinstance(r["Model score"], (int,float)) else ""
+        html(f'<div class="pg-record"><div class="url">🌐 {escape(r["Website origin"])}</div>{tag}{http}<div class="time">{escape(r["Scanned at"])}{score}</div></div>')
+    a,b = st.columns(2)
+    a.download_button("⬇ Download CSV", data=csv_text(shown), file_name="phishguard_scan_history.csv", mime="text/csv", disabled=not shown, use_container_width=True)
+    if b.button("🗑 Clear History", disabled=not records, use_container_width=True):
+        st.session_state.pg_clear = True
+    if st.session_state.pg_clear:
+        st.warning("Clear all scan records in this session? This cannot be undone.")
+        a,b = st.columns(2)
+        a.button("Yes, clear all", on_click=clear_history, use_container_width=True)
+        b.button("Cancel", on_click=lambda: st.session_state.update(pg_clear=False), use_container_width=True)
+    st.caption("🔒 Session-only history. The latest 200 records are kept separately for each browser session; refreshing or closing the session may erase them. Export first if needed. Only origins are stored; downloads contain the currently filtered records.")
+
+
+def page_performance():
+    st.title("📊 Model Performance")
+    st.write("TF-IDF + Logistic Regression | Final notebook evaluation")
+    a,b,c,d = st.columns(4)
+    a.metric("Accuracy", f"{ACCURACY:.2%}")
+    b.metric("Phishing precision", f"{PRECISION:.2%}")
+    c.metric("Phishing recall", f"{RECALL:.2%}")
+    d.metric("Phishing F1-score", f"{F1:.2%}")
+    st.subheader("Confusion Matrix")
+    st.caption("Rows: actual class · Columns: predicted class")
+    html(f'<div class="pg-chart"><div></div><div class="axis">Phishing</div><div class="axis">Legitimate</div><div class="axis">Phishing</div><div class="hit">{TP:,}</div><div class="miss">{FN:,}</div><div class="axis">Legitimate</div><div class="miss">{FP:,}</div><div class="hit">{TN:,}</div></div>')
+    st.subheader("Classification Report")
+    lp = TN/(TN+FN); lr=TN/(TN+FP); lf=2*lp*lr/(lp+lr)
+    report = pd.DataFrame([{"Class":"Phishing (0)","Precision":PRECISION,"Recall":RECALL,"F1-score":F1,"Support":TP+FN},{"Class":"Legitimate (1)","Precision":lp,"Recall":lr,"F1-score":lf,"Support":TN+FP}])
+    # Render the report as a non-editable table, matching the prior notebook.
+    st.table(report.set_index("Class").round(4))
+    st.write(f"**{TP+TN:,} correct predictions** out of {TOTAL:,} test samples; {FN+FP:,} incorrect predictions.")
+    st.warning(f"{FN} phishing samples were predicted legitimate, and {FP} legitimate sample was predicted phishing in the reported evaluation.")
+    st.subheader("Limitations")
+    st.write("These are the recorded results from the project's random 80/20 split, not a fresh evaluation on this website. Related domains may appear in both sets, potentially inflating accuracy. An independent, domain-separated or time-separated test set would provide stronger evidence. HTTPS does not prove a site is trustworthy. The model does not inspect live page content.")
+
+
+def page_safety():
+    st.title("🛡️ Stay Safe Online")
+    st.write("Learn to recognise suspicious links and protect your information.")
+    for icon,title,body in [("🔗","Check the domain","Inspect the actual hostname for unfamiliar names, misspellings or lookalike characters. Open trusted sites from a bookmark or type the known address yourself."),("🔒","Understand HTTP and HTTPS","HTTP does not encrypt the connection. HTTPS can encrypt transport when the certificate is valid, but phishing sites can also use HTTPS."),("🔑","Protect your credentials","Do not enter passwords, one-time codes or payment details after following a suspicious link. Use a password manager and multifactor authentication."),("✉️","Be careful with unexpected messages","Verify requests for money or urgent account updates using a separate trusted contact method."),("🚨","Respond to suspected phishing","Do not open the link. Report it to your organisation or the relevant service. If you already entered credentials, change them through the official site and contact the provider.")]:
+        html(f'<div class="pg-card"><b>{icon} {title}</b><br><span class="pg-muted">{body}</span></div>')
+    st.button("Check a URL →", on_click=go_to, args=("URL Scanner",), use_container_width=True)
+
+
+def page_feedback():
+    st.title("💬 Your Feedback Matters")
+    st.write("Help evaluate the user experience of this research prototype.")
+    with st.form("pg_feedback_form", clear_on_submit=True):
+        rating = st.slider("Overall experience (1 = poor, 5 = excellent)",1,5,4)
+        easy = st.radio("Was the scanner easy to use?", ["Yes","Somewhat","No"], horizontal=True)
+        clear = st.radio("Were the warning messages clear?", ["Yes","Somewhat","No"], horizontal=True)
+        comment = st.text_area("Suggestions (optional)", placeholder="Please do not include personal details or URLs.", max_chars=1000)
+        consent = st.checkbox("I agree to record this anonymous feedback for research in this session.")
+        submit = st.form_submit_button("Save Feedback", use_container_width=True)
+    if submit:
+        if not consent:
+            st.warning("Please select the consent checkbox before saving.")
+        else:
+            record = {"Rating":rating,"Easy to use":easy,"Warnings clear":clear,"Suggestions":comment.strip(),"Time":local_time()}
+            st.session_state.pg_feedback = (st.session_state.pg_feedback + [record])[-100:]
+            st.success("Feedback saved in your current session. Download it to share with the researcher.")
+    if st.session_state.pg_feedback:
+        st.download_button("⬇ Download My Feedback", data=csv_text(st.session_state.pg_feedback), file_name="phishguard_feedback.csv", mime="text/csv", use_container_width=True)
+    st.caption("This prototype does not send feedback to the developer or a shared database. Feedback stays in your session unless you export and share it. A consent-based collection service can be added before public deployment if required.")
+
+
+def page_about():
+    st.title("ℹ️ About PhishGuard")
+    html(f'<div class="pg-card"><div class="pg-muted">DEVELOPED BY</div><b>{escape(DEVELOPER_NAME)}</b><hr><b>Phishing URL Detection Using Machine Learning</b><p>A cybersecurity research prototype designed to identify potentially suspicious URL patterns and raise user awareness.</p></div>')
+    st.subheader("Methodology")
+    st.write("PhiUSIIL Phishing URL Dataset → data cleaning → 80/20 train/test split → character TF-IDF → Logistic Regression → evaluation → Streamlit interface.")
+    st.subheader("Technologies")
+    st.write("Python · Pandas · Scikit-learn · Joblib · Streamlit")
+    st.subheader("Dataset and limitations")
+    st.markdown("Source: [UCI PhiUSIIL Phishing URL Dataset](https://archive.ics.uci.edu/dataset/967/phiusiil+phishing+url+dataset). The scanner processes only URL text and is not a substitute for professional security tools.")
+
+
+with st.sidebar:
+    html('<div style="color:#831843;font-size:25px;font-weight:850;margin:10px 0">🛡️ PhishGuard</div><div class="pg-muted">Intelligent URL Detection System</div>')
+    st.divider()
+    page = st.radio("WORKSPACE", list(PAGES), format_func=lambda name: f"{PAGES[name]}  {name}", key="pg_page")
+    st.divider()
+    html(f'<div class="pg-muted">Developed by</div><b style="color:#831843">{escape(DEVELOPER_NAME)}</b><div class="pg-muted">Computing Research Project</div>')
+
+html('<div class="pg-brand"><strong>🛡️ PhishGuard</strong><small>Phishing URL Detection System · Machine Learning &amp; Cybersecurity</small></div>')
+{"Home":page_home, "URL Scanner":page_scanner, "Scan History":page_history, "Model Performance":page_performance, "Safety Tips":page_safety, "Feedback":page_feedback, "About":page_about}[page]()
+html('<div class="pg-footer">PhishGuard | Computing Research Project<br>Stay Alert. Stay Protected.<br>Predictions do not guarantee website safety.</div>')
