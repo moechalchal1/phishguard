@@ -191,9 +191,6 @@ def show_prediction(record):
         html('''<div class="pg-warning"><div class="big">⚠️ WARNING!</div><div class="sub">Potential Phishing URL Detected!</div><div class="body">This URL may be dangerous. Do not enter passwords, bank details, or personal information. Verify the website independently before visiting.</div></div>''')
     else:
         html('<div class="pg-ok"><strong>✅ Legitimate URL Detected!</strong><br>Predicted legitimate by the model.</div>')
-    score = record["Model score"]
-    if isinstance(score, (int,float)):
-        html(f'<div class="pg-card"><b>Model score: {score:.1f}%</b><div class="pg-scoretrack"><div class="pg-scorefill" style="width:{score:.4f}%"></div></div><span class="pg-muted">Estimated probability for the predicted class, not a verified probability of safety.</span></div>')
     st.caption("The scanner analyses URL text only. It does not visit websites, check certificates, or guarantee safety.")
 
 
