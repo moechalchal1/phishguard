@@ -210,42 +210,43 @@ def page_scanner():
             try:
                 model = load_model(str(MODEL_PATH), MODEL_PATH.stat().st_mtime_ns)
          # Original ML prediction
-               raw_predicted = model.predict([url])[0]
-               if raw_predicted not in (0, 1):
-                   raise ValueError("Unexpected class")
-               # Exact trusted hostname
-               trusted_match = (
-                   origin.lower().rstrip("/")
-                   == "https://learninghubprogress.pearson.com"
-               )
-               # Final prediction
-               predicted = 1 if trusted_match else raw_predicted
-               # Model confidence
-               score = "Not available"
-               if hasattr(model, "predict_proba"):
-                   probs = model.predict_proba([url])[0]
-                   score = float(
-                       probs[list(model.classes_).index(raw_predicted)]
-                   ) * 100
-               raw_label = (
-                   "Potential Phishing"
-                   if raw_predicted == 0
-                   else "Legitimate"
-               )
-               record = {
-                   "Website origin": origin,
-                   "Prediction": (
-                       "Potential Phishing"
-                       if predicted == 0
-                       else "Legitimate"
-                   ),
-                   "Model prediction": raw_label,
-                   "Model score": score,
-                   "Detection note": (
-                       "Trusted Pearson host matched"
-                       if trusted_match else ""
-                   )
-               }
+         raw_predicted = model.predict([url])[0]
+         if raw_predicted not in (0, 1):
+            raise ValueError("Unexpected class")
+            
+         # Exact trusted hostname
+         trusted_match = (
+             origin.lower().rstrip("/")
+             == "https://learninghubprogress.pearson.com"
+         )
+         # Final prediction
+         predicted = 1 if trusted_match else raw_predicted
+         # Model confidence
+         score = "Not available"
+         if hasattr(model, "predict_proba"):
+             probs = model.predict_proba([url])[0]
+             score = float(
+                 probs[list(model.classes_).index(raw_predicted)]
+             ) * 100
+         raw_label = (
+             "Potential Phishing"
+              if raw_predicted == 0
+             else "Legitimate"
+          )
+          record = {
+              "Website origin": origin,
+              "Prediction": (
+                  "Potential Phishing"
+                  if predicted == 0
+                  else "Legitimate"
+               ),
+               "Model prediction": raw_label,
+               "Model score": score,
+               "Detection note": (
+                    "Trusted Pearson host matched"
+                     if trusted_match else ""
+              )
+          }
 def page_history():
     st.title("🕒 Scan History")
     st.write("Review and manage your previous URL scans.")
