@@ -261,29 +261,99 @@ def page_history():
         a.button("Yes, clear all", on_click=clear_history, use_container_width=True)
         b.button("Cancel", on_click=lambda: st.session_state.update(pg_clear=False), use_container_width=True)
     st.caption("🔒 Session-only history. The latest 200 records are kept separately for each browser session; refreshing or closing the session may erase them. Export first if needed. Only origins are stored; downloads contain the currently filtered records.")
-
-
-def page_performance():
-    st.title("📊 Model Performance")
-    st.write("TF-IDF + Logistic Regression | Final notebook evaluation")
-    a,b,c,d = st.columns(4)
-    a.metric("Accuracy", f"{ACCURACY:.2%}")
-    b.metric("Phishing precision", f"{PRECISION:.2%}")
-    c.metric("Phishing recall", f"{RECALL:.2%}")
-    d.metric("Phishing F1-score", f"{F1:.2%}")
-    st.subheader("Confusion Matrix")
-    st.caption("Rows: actual class · Columns: predicted class")
-    html(f'<div class="pg-chart"><div></div><div class="axis">Phishing</div><div class="axis">Legitimate</div><div class="axis">Phishing</div><div class="hit">{TP:,}</div><div class="miss">{FN:,}</div><div class="axis">Legitimate</div><div class="miss">{FP:,}</div><div class="hit">{TN:,}</div></div>')
-    st.subheader("Classification Report")
-    lp = TN/(TN+FN); lr=TN/(TN+FP); lf=2*lp*lr/(lp+lr)
-    report = pd.DataFrame([{"Class":"Phishing (0)","Precision":PRECISION,"Recall":RECALL,"F1-score":F1,"Support":TP+FN},{"Class":"Legitimate (1)","Precision":lp,"Recall":lr,"F1-score":lf,"Support":TN+FP}])
-    # Render the report as a non-editable table, matching the prior notebook.
-    st.table(report.set_index("Class").round(4))
-    st.write(f"**{TP+TN:,} correct predictions** out of {TOTAL:,} test samples; {FN+FP:,} incorrect predictions.")
-    st.warning(f"{FN} phishing samples were predicted legitimate, and {FP} legitimate sample was predicted phishing in the reported evaluation.")
-    st.subheader("Limitations")
-    st.write("These are the recorded results from the project's random 80/20 split, not a fresh evaluation on this website. Related domains may appear in both sets, potentially inflating accuracy. An independent, domain-separated or time-separated test set would provide stronger evidence. HTTPS does not prove a site is trustworthy. The model does not inspect live page content.")
-
+    
+ def page_performance():
+   st.title("📊 Model Performance")
+   st.write(
+       "Comparison of Logistic Regression "
+       "and Random Forest Models"
+   )
+   # Confusion Matrix values
+   # Logistic Regression
+   lr_tp, lr_fn, lr_fp, lr_tn = 19940, 164, 1, 26969
+   # Random Forest
+   rf_tp, rf_fn, rf_fp, rf_tn = 19955, 149, 15, 26955
+   # Calculate evaluation metrics
+   def calculate_metrics(tp, fn, fp, tn):
+       total = tp + fn + fp + tn
+       accuracy = (tp + tn) / total * 100
+       precision = tp / (tp + fp) * 100
+       recall = tp / (tp + fn) * 100
+       f1 = 2 * precision * recall / (precision + recall)
+       return {
+           "Accuracy": accuracy,
+           "Precision": precision,
+           "Recall": recall,
+           "F1-score": f1
+       }
+   lr = calculate_metrics(lr_tp, lr_fn, lr_fp, lr_tn)
+   rf = calculate_metrics(rf_tp, rf_fn, rf_fp, rf_tn)
+   # Model Comparison
+   st.subheader("Model Comparison")
+   comparison = pd.DataFrame({
+       "Metric": ["Accuracy", "Precision", "Recall", "F1-score"],
+       "Logistic Regression": [
+           lr["Accuracy"], lr["Precision"],
+           lr["Recall"], lr["F1-score"]
+       ],
+       "Random Forest": [
+           rf["Accuracy"], rf["Precision"],
+           rf["Recall"], rf["F1-score"]
+       ]
+   })
+   st.dataframe(
+       comparison.set_index("Metric").round(4),
+       use_container_width=True
+   )
+   st.subheader("Accuracy Comparison")
+   st.bar_chart(
+       comparison.set_index("Metric")[["Logistic Regression", "Random Forest"]]
+       .loc[["Accuracy"]]
+   )
+   # Logistic Regression
+   st.subheader("Logistic Regression Performance")
+   a, b, c, d = st.columns(4)
+   a.metric("Accuracy", f'{lr["Accuracy"]:.4f}%')
+   b.metric("Precision", f'{lr["Precision"]:.4f}%')
+   c.metric("Recall", f'{lr["Recall"]:.4f}%')
+   d.metric("F1-score", f'{lr["F1-score"]:.4f}%')
+   # Random Forest
+   st.subheader("Random Forest Performance")
+   a, b, c, d = st.columns(4)
+   a.metric("Accuracy", f'{rf["Accuracy"]:.4f}%')
+   b.metric("Precision", f'{rf["Precision"]:.4f}%')
+   c.metric("Recall", f'{rf["Recall"]:.4f}%')
+   d.metric("F1-score", f'{rf["F1-score"]:.4f}%')
+   # Confusion Matrix
+   st.subheader("Confusion Matrix Comparison")
+   lr_cm = pd.DataFrame(
+       [[lr_tp, lr_fn], [lr_fp, lr_tn]],
+       index=["Actual Phishing", "Actual Legitimate"],
+       columns=["Predicted Phishing", "Predicted Legitimate"]
+   )
+   rf_cm = pd.DataFrame(
+       [[rf_tp, rf_fn], [rf_fp, rf_tn]],
+       index=["Actual Phishing", "Actual Legitimate"],
+       columns=["Predicted Phishing", "Predicted Legitimate"]
+   )
+   col1, col2 = st.columns(2)
+   with col1:
+       st.write("Logistic Regression")
+       st.dataframe(lr_cm, use_container_width=True)
+   with col2:
+       st.write("Random Forest")
+       st.dataframe(rf_cm, use_container_width=True)
+   st.caption(
+       "Both models were evaluated using the same "
+       "80/20 train-test split with 47,074 test samples."
+   )
+   st.subheader("Conclusion")
+   st.write(
+       "Random Forest achieved slightly higher accuracy "
+       "than Logistic Regression on this test set. "
+       "Both models demonstrated strong phishing URL "
+       "classification performance."
+   )
 
 def page_safety():
     st.title("🛡️ Stay Safe Online")
