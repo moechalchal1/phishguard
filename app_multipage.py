@@ -200,53 +200,81 @@ def page_scanner():
     with st.form("pg_scan_form", clear_on_submit=False):
         raw = st.text_input("Enter Website URL:", placeholder="https://www.example.com", key="pg_url", max_chars=8192)
         submit = st.form_submit_button("🔍 Check URL", use_container_width=True)
-    if submit:
-        st.session_state.pg_last = None
-        try:
-            url, origin, is_http = validate_url(raw)
-        except ValueError as exc:
-            st.warning(str(exc))
-        else:
-            try:
-                model = load_model(str(MODEL_PATH), MODEL_PATH.stat().st_mtime_ns)
-         # Original ML prediction
-         raw_predicted = model.predict([url])[0]
-         if raw_predicted not in (0, 1):
-            raise ValueError("Unexpected class")
-            
-         # Exact trusted hostname
-         trusted_match = (
-             origin.lower().rstrip("/")
-             == "https://learninghubprogress.pearson.com"
-         )
-         # Final prediction
-         predicted = 1 if trusted_match else raw_predicted
-         # Model confidence
-         score = "Not available"
-         if hasattr(model, "predict_proba"):
-             probs = model.predict_proba([url])[0]
-             score = float(
-                 probs[list(model.classes_).index(raw_predicted)]
-             ) * 100
-         raw_label = (
-             "Potential Phishing"
-              if raw_predicted == 0
-             else "Legitimate"
-          )
-          record = {
-              "Website origin": origin,
-              "Prediction": (
-                  "Potential Phishing"
-                  if predicted == 0
-                  else "Legitimate"
-               ),
-               "Model prediction": raw_label,
-               "Model score": score,
-               "Detection note": (
-                    "Trusted Pearson host matched"
-                     if trusted_match else ""
-              )
-          }
+  if submit:
+       st.session_state.pg_last = None
+       try:
+           url, origin, is_http = validate_url(raw)
+       except ValueError as exc:
+           st.warning(str(exc))
+       else:
+           try:
+               model = load_model(
+                   str(MODEL_PATH),
+                   MODEL_PATH.stat().st_mtime_ns
+               )
+               # Original ML prediction
+               raw_predicted = model.predict([url])[0]
+               if raw_predicted not in (0, 1):
+                   raise ValueError("Unexpected class")
+               # Exact trusted Pearson origin
+               trusted_match = (
+                   origin.lower().rstrip("/")
+                   == "https://learninghubprogress.pearson.com"
+               )
+               # Final prediction
+               predicted = 1 if trusted_match else raw_predicted
+               # Model confidence
+               score = "Not available"
+               if hasattr(model, "predict_proba"):
+                   probs = model.predict_proba([url])[0]
+                   score = float(
+                       probs[list(model.classes_).index(raw_predicted)]
+                   ) * 100
+               raw_label = (
+                   "Potential Phishing"
+                   if raw_predicted == 0
+                   else "Legitimate"
+               )
+               record = {
+                   "Website origin": origin,
+                   "Prediction": (
+                       "Potential Phishing"
+                       if predicted == 0
+                       else "Legitimate"
+                   ),
+                   "Model prediction": raw_label,
+                   "Model score": score,
+                   "Detection note": (
+                       "Trusted Pearson host matched"
+                       if trusted_match else ""
+                   )
+               }
+               st.session_state.pg_last = record
+               st.session_state.pg_history = (
+                   st.session_state.pg_history + [record]
+               )[-200:]
+           except FileNotFoundError:
+               st.error(
+                   "Model file missing. Put phishing_url_model.pkl "
+                   "next to this Python file."
+               )
+           except Exception:
+               st.error(
+                   "Prediction failed. Check the saved model "
+                   "and installed library versions."
+               )
+   if st.session_state.pg_last is not None:
+       show_prediction(st.session_state.pg_last)
+   st.caption(
+       "History retains up to 200 scans in this browser session. "
+       "Only the website origin is recorded, not the path, query or fragment."
+   )
+   st.button(
+       "View Scan History →",
+       on_click=go_to,
+       args=("Scan History",),
+       use_container_width=True
+   )
 def page_history():
     st.title("🕒 Scan History")
     st.write("Review and manage your previous URL scans.")
