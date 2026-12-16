@@ -184,7 +184,7 @@ def page_home():
 
 
 def show_prediction(record):
-    if record["HTTP Warning"] == "Yes":
+    if record.get("HTTP Warning", "No") == "Yes":
         html('<div class="pg-http"><strong>⚠️ Insecure HTTP Connection!</strong><br>This URL uses HTTP, which does not provide transport encryption. HTTP alone does not prove phishing.</div>')
     st.subheader("🤖 Machine Learning Result")
     if record["Prediction"] == "Potential Phishing":
@@ -243,8 +243,9 @@ def page_scanner():
                    if raw_predicted == 0
                    else "Legitimate"
                )
-               record = {
-                   "Website origin": origin,
+              record = {
+                  "Website origin": origin,
+                  "HTTP Warning": "Yes" if is_http else "No",
                    "Prediction": (
                        "Potential Phishing"
                        if predicted == 0
