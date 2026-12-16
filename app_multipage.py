@@ -195,12 +195,20 @@ def show_prediction(record):
 
 
 def page_scanner():
-    st.title("🔍 URL Security Scanner")
-    st.write("Analyse a website address before visiting.")
-    with st.form("pg_scan_form", clear_on_submit=False):
-        raw = st.text_input("Enter Website URL:", placeholder="https://www.example.com", key="pg_url", max_chars=8192)
-        submit = st.form_submit_button("🔍 Check URL", use_container_width=True)
-  if submit:
+   st.title("🔍 URL Security Scanner")
+   st.write("Analyse a website address before visiting.")
+   with st.form("pg_scan_form", clear_on_submit=False):
+       raw = st.text_input(
+           "Enter Website URL:",
+           placeholder="https://www.example.com",
+           key="pg_url",
+           max_chars=8192
+       )
+       submit = st.form_submit_button(
+           "🔍 Check URL",
+           use_container_width=True
+       )
+   if submit:
        st.session_state.pg_last = None
        try:
            url, origin, is_http = validate_url(raw)
