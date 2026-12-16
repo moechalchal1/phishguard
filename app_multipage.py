@@ -288,6 +288,17 @@ def page_history():
     st.title("🕒 Scan History")
     st.write("Review and manage your previous URL scans.")
     records = st.session_state.pg_history
+    records = [
+   {
+       **r,
+       "Website origin": r.get("Website origin", "Unknown URL"),
+       "Prediction": r.get("Prediction", "Unknown"),
+       "HTTP Warning": r.get("HTTP Warning", "No"),
+       "Model score": r.get("Model score", None),
+   }
+   for r in records
+   if isinstance(r, dict)
+]
     a,b,c,d = st.columns(4)
     a.metric("Total Scans", len(records))
     b.metric("Legitimate", sum(r["Prediction"] == "Legitimate" for r in records))
@@ -305,7 +316,7 @@ def page_history():
         tag = '<span class="pg-tag" style="background:#fee2e2;color:#991b1b">⚠ Potential Phishing</span>' if phishing else '<span class="pg-tag" style="background:#dcfce7;color:#166534">✓ Legitimate</span>'
         http = '<span class="pg-tag" style="background:#fef3c7;color:#92400e">⚠ HTTP warning</span>' if r["HTTP Warning"] == "Yes" else ""
         score = f' · Model score {r["Model score"]:.1f}%' if isinstance(r["Model score"], (int,float)) else ""
-        html(f'<div class="pg-record"><div class="url">🌐 {escape(r["Website origin"])}</div>{tag}{http}<div class="time">{escape(r["Scanned at"])}{score}</div></div>')
+        html(f'<div class="pg-record"><div class="url">🌐 {escape(r.get["Website origin", "Unknown URL"])}</div>{tag}{http}<div class="time">{escape(r["Scanned at"])}{score}</div></div>')
     a,b = st.columns(2)
     a.download_button("⬇ Download CSV", data=csv_text(shown), file_name="phishguard_scan_history.csv", mime="text/csv", disabled=not shown, use_container_width=True)
     if b.button("🗑 Clear History", disabled=not records, use_container_width=True):
