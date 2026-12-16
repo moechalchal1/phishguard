@@ -243,9 +243,9 @@ def page_scanner():
                    if raw_predicted == 0
                    else "Legitimate"
                )
-              record = {
-                  "Website origin": origin,
-                  "HTTP Warning": "Yes" if is_http else "No",
+             record = {
+                   "Website origin": origin,
+                   "HTTP Warning": "Yes" if is_http else "No",
                    "Prediction": (
                        "Potential Phishing"
                        if predicted == 0
