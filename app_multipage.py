@@ -389,8 +389,51 @@ def page_about():
     st.title("ℹ️ About PhishGuard")
     html(f'<div class="pg-card"><div class="pg-muted">DEVELOPED BY</div><b>{escape(DEVELOPER_NAME)}</b><hr><b>Phishing URL Detection Using Machine Learning</b><p>A cybersecurity research prototype designed to identify potentially suspicious URL patterns and raise user awareness.</p></div>')
     st.subheader("Methodology")
-    st.write("""PhishUSIIL Phishing URL Dataset → Data Cleaning and Preprocessing → 80/20 Train-Test Split→ Character-level TF-IDF Feature Extraction → Logistic Regression Model Training → Random Forest Model Training → Model Evaluation and Performance Comparison → Streamlit Web Application""")
-    st.write("PhiUSIIL Phishing URL Dataset → data cleaning → 80/20 train/test split → character TF-IDF → Logistic Regression → evaluation → Streamlit interface.")
+    st.markdown("""
+   ### 1. Dataset
+   - PhishUSIIL Phishing URL Dataset
+   - Binary Classification
+   - 0 = Phishing
+   - 1 = Legitimate
+   ### 2. Data Preprocessing
+   - Data cleaning
+   - Data preparation
+   - Label preparation
+   ### 3. Train-Test Split
+   - 80% Training Data
+   - 20% Testing Data
+   - Stratified splitting
+   ### 4. Feature Extraction
+   - Character-level TF-IDF Vectorization
+   - Character n-grams (2 to 4)
+   - Maximum features: 30,000 for Logistic Regression
+   - Maximum features: 5,000 for Random Forest
+   ### 5. Machine Learning Models
+   **Logistic Regression**
+   - Linear classification algorithm
+   - Uses TF-IDF features
+   - Maximum iterations: 1000
+   **Random Forest**
+   - Ensemble learning algorithm
+   - Uses multiple decision trees
+   - Number of trees: 30
+   - Maximum depth: 20
+   - Minimum samples per leaf: 2
+   ### 6. Model Evaluation
+   Both models are evaluated using:
+   - Accuracy
+   - Precision
+   - Recall
+   - F1-score
+   - Confusion Matrix
+   ### 7. Model Comparison
+   - Compare Logistic Regression and Random Forest
+   - Evaluate classification performance
+   - Compare accuracy and other evaluation metrics
+   ### 8. Web Application
+   - Developed using Streamlit
+   - URL scanning and phishing detection
+   """)
     st.subheader("Technologies")
     st.write("Python · Pandas · Scikit-learn · Joblib · Streamlit")
     st.subheader("Dataset and limitations")
