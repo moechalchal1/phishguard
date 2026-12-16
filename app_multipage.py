@@ -262,7 +262,8 @@ def page_history():
         b.button("Cancel", on_click=lambda: st.session_state.update(pg_clear=False), use_container_width=True)
     st.caption("🔒 Session-only history. The latest 200 records are kept separately for each browser session; refreshing or closing the session may erase them. Export first if needed. Only origins are stored; downloads contain the currently filtered records.")
     
- def page_performance():
+def page_performance():
+   import pandas as pd
    st.title("📊 Model Performance")
    st.write(
        "Comparison of Logistic Regression "
@@ -279,80 +280,130 @@ def page_history():
        accuracy = (tp + tn) / total * 100
        precision = tp / (tp + fp) * 100
        recall = tp / (tp + fn) * 100
-       f1 = 2 * precision * recall / (precision + recall)
+       f1 = (
+           2 * precision * recall
+           / (precision + recall)
+       )
        return {
            "Accuracy": accuracy,
            "Precision": precision,
            "Recall": recall,
            "F1-score": f1
        }
-   lr = calculate_metrics(lr_tp, lr_fn, lr_fp, lr_tn)
-   rf = calculate_metrics(rf_tp, rf_fn, rf_fp, rf_tn)
+   # Calculate both models
+   lr = calculate_metrics(
+       lr_tp, lr_fn, lr_fp, lr_tn
+   )
+   rf = calculate_metrics(
+       rf_tp, rf_fn, rf_fp, rf_tn
+   )
    # Model Comparison
    st.subheader("Model Comparison")
+   st.caption(
+       "Performance comparison of two machine learning models. "
+       "All metric values are percentages (%)."
+   )
    comparison = pd.DataFrame({
-       "Metric": ["Accuracy", "Precision", "Recall", "F1-score"],
+       "Metric": [
+           "Accuracy",
+           "Precision",
+           "Recall",
+           "F1-score"
+       ],
        "Logistic Regression": [
-           lr["Accuracy"], lr["Precision"],
-           lr["Recall"], lr["F1-score"]
+           lr["Accuracy"],
+           lr["Precision"],
+           lr["Recall"],
+           lr["F1-score"]
        ],
        "Random Forest": [
-           rf["Accuracy"], rf["Precision"],
-           rf["Recall"], rf["F1-score"]
+           rf["Accuracy"],
+           rf["Precision"],
+           rf["Recall"],
+           rf["F1-score"]
        ]
    })
    st.dataframe(
-       comparison.set_index("Metric").round(4),
+       comparison.set_index("Metric").style.format("{:.4f}%"),
        use_container_width=True
    )
+   # Model Accuracy
    st.subheader("Accuracy Comparison")
-   st.bar_chart(
-       comparison.set_index("Metric")[["Logistic Regression", "Random Forest"]]
-       .loc[["Accuracy"]]
+   col1, col2 = st.columns(2)
+   with col1:
+       st.metric(
+           "Logistic Regression",
+           f"{lr['Accuracy']:.4f}%"
+       )
+   with col2:
+       st.metric(
+           "Random Forest",
+           f"{rf['Accuracy']:.4f}%"
+       )
+   # Confusion Matrices
+   st.subheader("Confusion Matrices")
+   st.caption(
+       "Rows represent actual classes. "
+       "Columns represent predicted classes."
    )
-   # Logistic Regression
-   st.subheader("Logistic Regression Performance")
-   a, b, c, d = st.columns(4)
-   a.metric("Accuracy", f'{lr["Accuracy"]:.4f}%')
-   b.metric("Precision", f'{lr["Precision"]:.4f}%')
-   c.metric("Recall", f'{lr["Recall"]:.4f}%')
-   d.metric("F1-score", f'{lr["F1-score"]:.4f}%')
-   # Random Forest
-   st.subheader("Random Forest Performance")
-   a, b, c, d = st.columns(4)
-   a.metric("Accuracy", f'{rf["Accuracy"]:.4f}%')
-   b.metric("Precision", f'{rf["Precision"]:.4f}%')
-   c.metric("Recall", f'{rf["Recall"]:.4f}%')
-   d.metric("F1-score", f'{rf["F1-score"]:.4f}%')
-   # Confusion Matrix
-   st.subheader("Confusion Matrix Comparison")
    lr_cm = pd.DataFrame(
-       [[lr_tp, lr_fn], [lr_fp, lr_tn]],
-       index=["Actual Phishing", "Actual Legitimate"],
-       columns=["Predicted Phishing", "Predicted Legitimate"]
+       [
+           [lr_tp, lr_fn],
+           [lr_fp, lr_tn]
+       ],
+       index=[
+           "Actual Phishing",
+           "Actual Legitimate"
+       ],
+       columns=[
+           "Predicted Phishing",
+           "Predicted Legitimate"
+       ]
    )
    rf_cm = pd.DataFrame(
-       [[rf_tp, rf_fn], [rf_fp, rf_tn]],
-       index=["Actual Phishing", "Actual Legitimate"],
-       columns=["Predicted Phishing", "Predicted Legitimate"]
+       [
+           [rf_tp, rf_fn],
+           [rf_fp, rf_tn]
+       ],
+       index=[
+           "Actual Phishing",
+           "Actual Legitimate"
+       ],
+       columns=[
+           "Predicted Phishing",
+           "Predicted Legitimate"
+       ]
    )
    col1, col2 = st.columns(2)
    with col1:
-       st.write("Logistic Regression")
+       st.markdown("**Logistic Regression**")
        st.dataframe(lr_cm, use_container_width=True)
    with col2:
-       st.write("Random Forest")
+       st.markdown("**Random Forest**")
        st.dataframe(rf_cm, use_container_width=True)
+   # Model Explanation
+   st.subheader("Model Performance Analysis")
+   st.markdown("""
+   **1. Logistic Regression**
+   Logistic Regression is a linear classification algorithm.
+   It estimates the probability of a URL belonging to a
+   phishing or legitimate class using extracted TF-IDF features.
+   **2. Random Forest**
+   Random Forest is an ensemble learning algorithm.
+   It combines multiple decision trees to make predictions
+   and classify phishing and legitimate URLs.
+   **3. Performance Comparison**
+   Both models achieve high classification accuracy.
+   Random Forest provides slightly higher accuracy and recall,
+   while Logistic Regression produces fewer false positives.
+   **4. Conclusion**
+   Both models are effective for phishing URL detection.
+   Random Forest achieves slightly higher overall accuracy
+   on the recorded test set.
+   """)
    st.caption(
-       "Both models were evaluated using the same "
-       "80/20 train-test split with 47,074 test samples."
-   )
-   st.subheader("Conclusion")
-   st.write(
-       "Random Forest achieved slightly higher accuracy "
-       "than Logistic Regression on this test set. "
-       "Both models demonstrated strong phishing URL "
-       "classification performance."
+       "Note: These results are based on the recorded "
+       "80/20 train-test evaluation."
    )
 
 def page_safety():
