@@ -243,7 +243,7 @@ def page_scanner():
                    if raw_predicted == 0
                    else "Legitimate"
                )
-             record = {
+               record = {
                    "Website origin": origin,
                    "HTTP Warning": "Yes" if is_http else "No",
                    "Prediction": (
