@@ -319,17 +319,7 @@ def page_about():
     st.title("ℹ️ About PhishGuard")
     html(f'<div class="pg-card"><div class="pg-muted">DEVELOPED BY</div><b>{escape(DEVELOPER_NAME)}</b><hr><b>Phishing URL Detection Using Machine Learning</b><p>A cybersecurity research prototype designed to identify potentially suspicious URL patterns and raise user awareness.</p></div>')
     st.subheader("Methodology")
-    
-    st.write("""
-    PhishUSIIL Phishing URL Dataset
-    → Data Cleaning and Preprocessing
-    → 80/20 Train-Test Split
-    → Character-level TF-IDF Feature Extraction
-    → Logistic Regression Model Training
-    → Random Forest Model Training
-    → Model Evaluation and Performance Comparison
-    → Streamlit Web Application
-    """)
+    st.write("""PhishUSIIL Phishing URL Dataset → Data Cleaning and Preprocessing → 80/20 Train-Test Split→ Character-level TF-IDF Feature Extraction → Logistic Regression Model Training → Random Forest Model Training → Model Evaluation and Performance Comparison → Streamlit Web Application""")
     st.write("PhiUSIIL Phishing URL Dataset → data cleaning → 80/20 train/test split → character TF-IDF → Logistic Regression → evaluation → Streamlit interface.")
     st.subheader("Technologies")
     st.write("Python · Pandas · Scikit-learn · Joblib · Streamlit")
