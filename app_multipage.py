@@ -210,53 +210,39 @@ def page_scanner():
             try:
                 model = load_model(str(MODEL_PATH), MODEL_PATH.stat().st_mtime_ns)
               # Original ML prediction
-           raw_predicted = model.predict([url])[0]
-           if raw_predicted not in (0, 1):
-               raise ValueError("Unexpected class")
-           # Check exact trusted hostname
-           host = (urlsplit(url).hostname or "").lower().rstrip(".")
-           trusted_match = (
-               host == "learninghubprogress.pearson.com"
-           )
-           # Final prediction
-           predicted = 1 if trusted_match else raw_predicted
-           # Keep the original ML confidence
-           score = "Not available"
-           if hasattr(model, "predict_proba"):
-               probs = model.predict_proba([url])[0]
-               score = float(
-                   probs[list(model.classes_).index(raw_predicted)]
-               ) * 100
-           raw_label = (
-               "Potential Phishing"
-               if raw_predicted == 0
-               else "Legitimate"
-           )
-           record = {
-               "Website origin": origin,
-               "Prediction": (
-                   "Potential Phishing"
-                   if predicted == 0
-                   else "Legitimate"
-               ),
-               "Model prediction": raw_label,
-               "Model score": score,
-               "Detection note": (
-                   f"Trusted Pearson host matched. "
-                   f"Original ML prediction: {raw_label}."
-                   if trusted_match else ""
+          raw_predicted = model.predict([url])[0]
+               if raw_predicted not in (0, 1):
+                   raise ValueError("Unexpected class")
+               trusted_match = (
+                   origin.lower().rstrip("/")
+                   == "https://learninghubprogress.pearson.com"
                )
-           }
-                st.session_state.pg_last = record
-                st.session_state.pg_history = (st.session_state.pg_history + [record])[-200:]
-            except FileNotFoundError:
-                st.error("Model file missing. Put phishing_url_model.pkl next to this Python file.")
-            except Exception:
-                st.error("Prediction failed. Check the saved model and installed library versions.")
-    if st.session_state.pg_last is not None:
-        show_prediction(st.session_state.pg_last)
-    st.caption("History retains up to 200 scans in this browser session. Only the website origin is recorded, not the path, query or fragment. Do not submit private links or credentials.")
-    st.button("View Scan History →", on_click=go_to, args=("Scan History",), use_container_width=True)
+               predicted = 1 if trusted_match else raw_predicted
+               score = "Not available"
+               if hasattr(model, "predict_proba"):
+                   probs = model.predict_proba([url])[0]
+                   score = float(
+                       probs[list(model.classes_).index(raw_predicted)]
+                   ) * 100
+               raw_label = (
+                   "Potential Phishing"
+                   if raw_predicted == 0
+                   else "Legitimate"
+               )
+               record = {
+                   "Website origin": origin,
+                   "Prediction": (
+                       "Potential Phishing"
+                       if predicted == 0
+                       else "Legitimate"
+                   ),
+                   "Model prediction": raw_label,
+                   "Model score": score,
+                   "Detection note": (
+                       "Trusted Pearson host matched"
+                       if trusted_match else ""
+                   )
+               }
 
 
 def page_history():
