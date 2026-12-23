@@ -1,5 +1,6 @@
-"""PhishGuard: Streamlit interface for the existing phishing URL classifier.
-Place this file beside your own phishing_url_model.pkl. No training or URL visits.
+"""PhishGuard: Streamlit interface for the existing phishing URL classifiers.
+Place beside phishing_url_model.pkl and random_forest_model.pkl.
+No model training, DNS resolution, or URL visits are performed by the app.
 """
 import csv
 import io
@@ -89,6 +90,9 @@ st.markdown("""
 .pg-scoretrack {background:#f3c7db;border-radius:20px;height:10px;overflow:hidden;margin:9px 0;}
 .pg-scorefill {height:10px;border-radius:20px;background:#be185d;}
 .pg-footer {text-align:center;font-size:12px;color:#79536a;border-top:1px solid #f3c7db;margin-top:30px;padding:18px 0;}
+[data-testid="stFileUploaderDropzone"] {background:#fffafd;border:1px dashed #e8a7c2;border-radius:12px;}
+[data-testid="stFileUploaderDropzone"] small,[data-testid="stFileUploaderDropzone"] span {color:#79536a;}
+[data-testid="stTabs"] button[role="tab"] {color:#831843;font-weight:650;}
 </style>
 """, unsafe_allow_html=True)
 
@@ -145,7 +149,7 @@ def csv_text(records):
     if not records:
         return ""
     out = io.StringIO(newline="")
-    writer = csv.DictWriter(out, fieldnames=list(records[0].keys()))
+    writer = csv.DictWriter(out, fieldnames=list(dict.fromkeys(k for record in records for k in record)))
     writer.writeheader()
     for record in records:
         # Prevent spreadsheet formula interpretation of user-provided text.
@@ -183,122 +187,486 @@ def page_home():
         html(f'<div class="pg-card"><b>{heading}</b><br><span class="pg-muted">{body}</span></div>')
 
 
-def show_prediction(record):
-    if record.get("HTTP Warning", "No") == "Yes":
-        html('<div class="pg-http"><strong>⚠️ Insecure HTTP Connection!</strong><br>This URL uses HTTP, which does not provide transport encryption. HTTP alone does not prove phishing.</div>')
-    st.subheader("🤖 Machine Learning Result")
-    if record["Prediction"] == "Potential Phishing":
-        html('''<div class="pg-warning"><div class="big">⚠️ WARNING!</div><div class="sub">Potential Phishing URL Detected!</div><div class="body">This URL may be dangerous. Do not enter passwords, bank details, or personal information. Verify the website independently before visiting.</div></div>''')
+# URL Scanner helpers: no network calls, only URL text analysis.
+MODEL_OPTIONS = {
+    "Logistic Regression": MODEL_PATH,
+    "Random Forest": Path(__file__).resolve().with_name("random_forest_model.pkl"),
+}
+MODEL_CHOICES = [*MODEL_OPTIONS, "Compare Both Models"]
+MAX_BATCH_ROWS = 250_000
+MAX_BATCH_BYTES = 100 * 1024 * 1024
+BATCH_SIZE = 1000
+
+
+def scanner_models(choice):
+    return list(MODEL_OPTIONS) if choice == "Compare Both Models" else [choice]
+
+
+def analyse_url(raw):
+    """Accept full URLs or bare hostnames. Do not visit or resolve the URL."""
+    raw = str(raw).strip()
+    if not raw:
+        raise ValueError("Please enter a website URL.")
+    if len(raw) > 8192:
+        raise ValueError("URL is too long. Maximum: 8,192 characters.")
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in raw):
+        raise ValueError("A URL must not contain spaces or control characters.")
+    if "\\" in raw:
+        raise ValueError("The URL contains a backslash.")
+    explicit = bool(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", raw))
+    if raw.startswith("//"):
+        normalized = "https:" + raw
+        explicit = False
+    elif explicit:
+        normalized = raw
     else:
-        html('<div class="pg-ok"><strong>✅ Legitimate URL Detected!</strong><br>Predicted legitimate by the model.</div>')
-    st.caption("The scanner analyses URL text only. It does not visit websites, check certificates, or guarantee safety.")
+        normalized = "https://" + raw
+    try:
+        p = urlsplit(normalized)
+        host = p.hostname
+        port = p.port
+    except ValueError:
+        raise ValueError("Please enter a valid website address.") from None
+    if p.scheme.lower() not in ("http", "https") or not host:
+        raise ValueError("Enter an HTTP/HTTPS URL or a valid domain name.")
+    if not explicit and (p.username is not None or p.password is not None):
+        raise ValueError("Enter a complete URL if it contains user information.")
+
+    is_ip = False
+    try:
+        ipaddress.ip_address(host)
+        is_ip = True
+        ascii_host = host
+        labels = []
+    except ValueError:
+        try:
+            ascii_host = host.rstrip(".").encode("idna").decode("ascii")
+            labels = ascii_host.split(".")
+        except UnicodeError:
+            raise ValueError("The website address is invalid.") from None
+        if len(labels) < 2 or len(ascii_host) > 253 or any(
+            not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", x)
+            for x in labels
+        ):
+            raise ValueError("Enter a valid domain name or IP address.")
+
+    # Origins exclude login information, paths, queries and fragments.
+    shown_host = f"[{host}]" if ":" in host else host
+    netloc = shown_host + (f":{port}" if port is not None else "")
+    origin = urlunsplit((p.scheme.lower(), netloc, "", "", "")) if explicit else netloc
+    is_http = explicit and p.scheme.lower() == "http"
+
+    indicators = []
+    def flag(points, reason):
+        indicators.append((points, reason))
+
+    if is_http:
+        flag(1, "Explicit HTTP URL; this scheme does not encrypt transport.")
+    if is_ip:
+        flag(2, "IP address used instead of a domain name.")
+    if p.username is not None or p.password is not None:
+        flag(3, "User-information syntax (@) in the URL can obscure the destination.")
+    if any(x.lower().startswith("xn--") for x in labels):
+        flag(2, "Internationalized (Punycode) domain; visually verify the domain.")
+    if len(labels) >= 5:
+        flag(1, "URL contains several subdomain labels.")
+    if port is not None and port not in (80, 443):
+        flag(1, "Non-standard port specified.")
+    if len(raw) >= 100:
+        flag(1, "Unusually long URL (100 or more characters).")
+    if len(re.findall(r"%[0-9A-Fa-f]{2}", raw)) >= 3:
+        flag(1, "Multiple percent-encoded characters in the URL.")
+    if re.search(r"(?:^|[^a-z0-9])(?:login|verify|signin|password|credential|secure|update|account|wallet)(?:$|[^a-z0-9])",
+                 (host + p.path).lower()):
+        flag(1, "Account, login or verification-related words appear in the URL; these can also be legitimate.")
+    score = sum(points for points, _ in indicators)
+    level = "High" if score >= 4 else "Medium" if score >= 2 else "Low"
+    reasons = [reason for _, reason in indicators] or [
+        "No obvious suspicious indicators were found by the URL-text rules."
+    ]
+    if not explicit:
+        reasons.append("Protocol not supplied; HTTPS was assumed for parsing and model input only.")
+    trusted_note = (
+        "The hostname matches the previously configured Pearson domain; "
+        "this is a hostname match only, not a safety override."
+        if host.lower().rstrip(".") == "learninghubprogress.pearson.com" else ""
+    )
+    return {
+        "model_url": normalized, "origin": origin, "is_http": is_http,
+        "assumed_protocol": not explicit, "risk_level": level,
+        "risk_score": score, "reasons": reasons, "trusted_note": trusted_note
+    }
+
+
+def scanner_load(name):
+    path = MODEL_OPTIONS[name]
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing {path.name}")
+    return load_model(str(path), path.stat().st_mtime_ns)
+
+
+def label_prediction(value):
+    if value == 0:
+        return "Potential Phishing"
+    if value == 1:
+        return "Legitimate"
+    raise ValueError("Unexpected model class; expected 0 or 1.")
+
+
+def show_prediction(record):
+    st.subheader(record["Algorithm"])
+    if record["HTTP Warning"] == "Yes":
+        html('<div class="pg-http"><strong>⚠️ Insecure HTTP Connection!</strong><br>This URL explicitly uses HTTP. HTTP alone does not prove phishing.</div>')
+    if record["Prediction"] == "Potential Phishing":
+        html('''<div class="pg-warning"><div class="big">⚠️ WARNING!</div><div class="sub">Potential Phishing URL Detected!</div><div class="body">Do not enter passwords, bank details or personal information without independently verifying the website.</div></div>''')
+    else:
+        html('<div class="pg-ok"><strong>✅ Predicted Legitimate</strong><br>The selected model classified this URL as legitimate.</div>')
+    st.caption("Scanned origin: " + record["Website origin"])
+    if record.get("Detection note"):
+        st.caption(record["Detection note"])
+
+
+def show_risk(analysis):
+    level = analysis["risk_level"]
+    score = analysis["risk_score"]
+    colors = {"Low": ("#dcfce7", "#166534"),
+              "Medium": ("#fef3c7", "#92400e"),
+              "High": ("#fee2e2", "#991b1b")}
+    background, foreground = colors[level]
+    html(f'<div class="pg-card" style="background:{background};color:{foreground};border-color:{foreground}"><strong>Risk Level: {level} (Indicator Score: {score})</strong></div>')
+    st.subheader("🔍 Reasons / Detected Risk Indicators")
+    for reason in analysis["reasons"]:
+        st.write("• " + reason)
+    st.caption("Low: 0–1 points · Medium: 2–3 · High: 4+. "
+               "The rule-based risk assessment is separate from the ML predictions; "
+               "the indicators are not explanations of the model's internal decision. "
+               "Low risk does not prove safety. No live website or certificate checks are performed.")
+
+
+def page_single_scan():
+    with st.form("pg_scan_form", clear_on_submit=False):
+        raw = st.text_input("Enter Website URL:", placeholder="www.example.com",
+                            key="pg_url", max_chars=8192)
+        st.caption("Supports HTTP, HTTPS, www addresses and domain names.")
+        choice = st.radio("Select Machine Learning Algorithm", MODEL_CHOICES,
+                          key="pg_single_algorithm")
+        submit = st.form_submit_button("🔍 Check URL", use_container_width=True)
+
+    if submit:
+        st.session_state.pg_last = None
+        try:
+            analysis = analyse_url(raw)
+        except ValueError as exc:
+            st.warning(str(exc))
+        else:
+            records = []
+            try:
+                for algorithm in scanner_models(choice):
+                    classifier = scanner_load(algorithm)
+                    prediction = label_prediction(classifier.predict([analysis["model_url"]])[0])
+                    records.append({
+                        "Website origin": analysis["origin"],
+                        "HTTP Warning": "Yes" if analysis["is_http"] else "No",
+                        "Prediction": prediction,
+                        "Model prediction": prediction,
+                        "Model score": None,
+                        "Algorithm": algorithm,
+                        "Risk Level": analysis["risk_level"],
+                        "Risk Score": analysis["risk_score"],
+                        "Reasons": "; ".join(analysis["reasons"]),
+                        "Detection note": analysis["trusted_note"],
+                        "Scanned at": local_time(),
+                    })
+                st.session_state.pg_history = (st.session_state.pg_history + records)[-200:]
+                st.session_state.pg_last = {
+                    "records": records,
+                    "risk": {
+                        key: analysis[key] for key in ("risk_level", "risk_score", "reasons")
+                    }
+                }
+            except FileNotFoundError as exc:
+                st.error(str(exc) + ". Upload the model beside app_multipage.py.")
+            except Exception:
+                st.error("Prediction failed. Check the saved model files and scikit-learn versions.")
+
+    last = st.session_state.pg_last
+    if isinstance(last, dict) and "records" in last:
+        st.divider()
+        st.subheader("🤖 Machine Learning Results")
+        for record in last["records"]:
+            show_prediction(record)
+        if len(last["records"]) == 2:
+            agree = last["records"][0]["Prediction"] == last["records"][1]["Prediction"]
+            st.caption("Both models agree." if agree else
+                       "The models disagree. Treat the URL with caution and verify it independently.")
+        show_risk(last["risk"])
+
+
+def batch_actual_label(value):
+    value = str(value).strip().lower()
+    if value in ("0", "0.0", "phishing", "potential phishing"):
+        return "Potential Phishing"
+    if value in ("1", "1.0", "legitimate"):
+        return "Legitimate"
+    return "Unknown / missing"
+
+
+def build_batch_results(source, url_column, label_column, algorithms, progress=None):
+    """Analyse every uploaded row; model inputs are predicted in bounded chunks."""
+    inputs = []
+    valid_rows = []
+    risk_levels, risk_scores, reasons, warnings = [], [], [], []
+    raw_urls = source[url_column].astype(str).tolist()
+    row_count = len(raw_urls)
+    for i, raw in enumerate(raw_urls):
+        try:
+            data = analyse_url(raw)
+            risk_levels.append(data["risk_level"])
+            risk_scores.append(data["risk_score"])
+            reasons.append("; ".join(data["reasons"]))
+            warnings.append("Yes" if data["is_http"] else "No")
+            inputs.append(data["model_url"])
+            valid_rows.append(i)
+        except ValueError as exc:
+            risk_levels.append("Not assessed")
+            risk_scores.append(None)
+            reasons.append(str(exc))
+            warnings.append("Not assessed")
+        if progress is not None and (i + 1) % 1000 == 0:
+            progress.progress(int(20 * (i + 1) / row_count),
+                              text=f"Checking URL formats: {i + 1:,} / {row_count:,}")
+
+    result = pd.DataFrame({
+        "Row": range(1, row_count + 1), "URL": raw_urls,
+        "Risk Level": risk_levels, "Risk Score": pd.array(risk_scores, dtype="Int64"),
+        "Reasons": reasons, "HTTP Warning": warnings
+    })
+    if label_column is not None:
+        result["Actual Label"] = source[label_column].map(batch_actual_label)
+
+    total_steps = len(inputs) * len(algorithms)
+    done = 0
+    for algorithm in algorithms:
+        outcomes = ["Invalid URL"] * row_count
+        if valid_rows:
+            classifier = scanner_load(algorithm)
+            for start in range(0, len(inputs), BATCH_SIZE):
+                chunk = inputs[start:start + BATCH_SIZE]
+                predicted = classifier.predict(chunk)
+                if len(predicted) != len(chunk):
+                    raise ValueError("Unexpected number of predictions.")
+                for index, value in zip(valid_rows[start:start + len(chunk)], predicted):
+                    outcomes[index] = label_prediction(value)
+                done += len(chunk)
+                if progress is not None:
+                    progress.progress(min(100, 20 + int(80 * done / max(1, total_steps))),
+                                      text=f"Predicting with {algorithm}: {min(start + len(chunk), len(inputs)):,} / {len(inputs):,}")
+        result[algorithm] = outcomes
+    if progress is not None:
+        progress.progress(100, text="Analysis completed.")
+    return result
+
+
+def export_batch_csv(result):
+    # Export the entire result table; escape formula-like strings for spreadsheets.
+    export = result.copy()
+    for col in export.select_dtypes(include=["object", "string"]).columns:
+        export[col] = export[col].map(
+            lambda value: "'" + value if isinstance(value, str) and
+            value.lstrip().startswith(("=", "+", "-", "@")) else value
+        )
+    return export.to_csv(index=False).encode("utf-8-sig")
+
+
+def evaluation_summary(result, algorithm):
+    valid_labels = ["Potential Phishing", "Legitimate"]
+    valid = result[result["Actual Label"].isin(valid_labels) & result[algorithm].isin(valid_labels)]
+    actual, pred = valid["Actual Label"], valid[algorithm]
+    tp = int(((actual == "Potential Phishing") & (pred == "Potential Phishing")).sum())
+    fn = int(((actual == "Potential Phishing") & (pred == "Legitimate")).sum())
+    fp = int(((actual == "Legitimate") & (pred == "Potential Phishing")).sum())
+    tn = int(((actual == "Legitimate") & (pred == "Legitimate")).sum())
+    n = tp + fn + fp + tn
+    def divide(a, b):
+        return a / b if b else None
+    accuracy = divide(tp + tn, n)
+    precision = divide(tp, tp + fp)
+    recall = divide(tp, tp + fn)
+    f1 = divide(2 * tp, 2 * tp + fp + fn)
+    matrix = pd.DataFrame([[tp, fn], [fp, tn]], index=["Actual Phishing", "Actual Legitimate"],
+                          columns=["Predicted Phishing", "Predicted Legitimate"])
+    return n, accuracy, precision, recall, f1, matrix
+
+
+def show_batch_results(result, algorithms, export_bytes):
+    st.divider()
+    st.subheader("📊 Dataset Analysis Results")
+    invalid = int((result["Risk Level"] == "Not assessed").sum())
+    a, b = st.columns(2)
+    a.metric("Total URLs", f"{len(result):,}")
+    b.metric("Invalid URLs", f"{invalid:,}")
+    summary = []
+    for algorithm in algorithms:
+        counts = result[algorithm].value_counts()
+        phishing = int(counts.get("Potential Phishing", 0))
+        legitimate = int(counts.get("Legitimate", 0))
+        scanned = phishing + legitimate
+        summary.append({"Algorithm": algorithm, "Phishing": phishing, "Legitimate": legitimate})
+        st.markdown(f"**{algorithm}**")
+        a, b, c = st.columns(3)
+        a.metric("Phishing", f"{phishing:,}")
+        b.metric("Legitimate", f"{legitimate:,}")
+        c.metric("Predicted Phishing Rate", f"{phishing / scanned:.1%}" if scanned else "N/A")
+    st.caption("Predicted class counts; phishing rate excludes invalid rows.")
+    st.bar_chart(pd.DataFrame(summary).set_index("Algorithm"))
+    if len(algorithms) == 2:
+        both_valid = (result[algorithms[0]] != "Invalid URL") & (result[algorithms[1]] != "Invalid URL")
+        disagreements = int((both_valid & (result[algorithms[0]] != result[algorithms[1]])).sum())
+        st.caption(f"Models disagree on {disagreements:,} successfully scanned URL records.")
+    st.markdown("**Rule-based risk distribution**")
+    risk_counts = result["Risk Level"].value_counts().reindex(["Low", "Medium", "High", "Not assessed"], fill_value=0)
+    st.bar_chart(risk_counts.rename("URLs"))
+    st.caption("Risk indicators are shared across models and are not a measure of model confidence.")
+
+    st.subheader("Detailed Scan Results")
+    filter_model = st.selectbox("Filter by algorithm", algorithms, key="pg_batch_filter_model")
+    filter_prediction = st.selectbox("Filter by prediction",
+        ["All results", "Potential Phishing", "Legitimate", "Invalid URL"],
+        key="pg_batch_filter_prediction")
+    shown = result if filter_prediction == "All results" else result[result[filter_model] == filter_prediction]
+    # Full results remain downloadable; limit the interactive display for large files.
+    st.caption(f"Showing {min(1000, len(shown)):,} of {len(shown):,} matching rows. Download for the full results.")
+    st.dataframe(shown.head(1000), use_container_width=True, hide_index=True,
+                 column_config={"URL": st.column_config.TextColumn("URL"), "Reasons": st.column_config.TextColumn("Reasons")})
+    st.download_button("⬇ Download All Results (CSV)", data=export_bytes,
+                       file_name="phishguard_batch_results.csv", mime="text/csv",
+                       key="pg_batch_download", use_container_width=True)
+
+    if "Actual Label" in result.columns:
+        st.subheader("Model Evaluation on Uploaded Labels")
+        st.caption("Metrics use only valid predictions with recognized actual labels. "
+                   "Use a held-out dataset that was not used in training for a reliable test. "
+                   "The app cannot independently confirm that the uploaded URLs are unseen. Phishing (0) is the positive class.")
+        rows = []
+        matrices = []
+        def percent(value):
+            return f"{value:.4%}" if value is not None else "N/A"
+        for algorithm in algorithms:
+            n, acc, precision, recall, f1, matrix = evaluation_summary(result, algorithm)
+            rows.append({"Algorithm": algorithm, "Evaluated": n, "Accuracy": percent(acc),
+                         "Precision": percent(precision), "Recall": percent(recall), "F1-score": percent(f1)})
+            matrices.append((algorithm, matrix, n))
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+        for algorithm, matrix, n in matrices:
+            st.markdown(f"**{algorithm} — Confusion Matrix**")
+            st.caption(f"{n:,} evaluated; {len(result)-n:,} excluded. Rows: actual; columns: predicted.")
+            st.dataframe(matrix, use_container_width=True)
+
+
+def page_batch_scan():
+    st.write("Upload a CSV dataset to analyse multiple URLs at once.")
+    st.caption("Use a CSV with a URL column. An actual-label column is optional. "
+               "Please do not upload private links, personal information or passwords. "
+               f"Limit: {MAX_BATCH_ROWS:,} rows and {MAX_BATCH_BYTES // 1024**2} MB.")
+    uploaded = st.file_uploader("Choose a CSV file", type=["csv"], key="pg_batch_file")
+    if uploaded is None:
+        st.session_state.pop("pg_batch_result", None)
+        return
+    if uploaded.size > MAX_BATCH_BYTES:
+        st.error("The CSV file exceeds the 100 MB limit.")
+        st.session_state.pop("pg_batch_result", None)
+        return
+    try:
+        uploaded.seek(0)
+        preview = pd.read_csv(uploaded, nrows=5, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    except Exception:
+        st.error("Cannot read the CSV. Please check the header and save it as UTF-8 CSV.")
+        st.session_state.pop("pg_batch_result", None)
+        return
+    if preview.empty:
+        st.warning("The CSV does not contain any URL records.")
+        st.session_state.pop("pg_batch_result", None)
+        return
+
+    columns = list(preview.columns)
+    url_index = next((i for i, col in enumerate(columns)
+                      if col.strip().lower() in ("url", "urls", "website", "website url", "link")), 0)
+    url_column = st.selectbox("Select URL column", columns, index=url_index, key="pg_batch_url_col")
+    label_options = [None] + [c for c in columns if c != url_column]
+    label_column = st.selectbox("Actual label column (optional)", label_options,
+        format_func=lambda value: "None — predictions only" if value is None else value,
+        key="pg_batch_label_col")
+    if label_column is not None:
+        st.caption("Expected label mapping: 0 = Phishing; 1 = Legitimate. Text labels 'Phishing' and 'Legitimate' are also accepted.")
+    st.markdown("**Dataset Preview**")
+    st.dataframe(preview[[url_column] + ([label_column] if label_column is not None else [])],
+                 hide_index=True, use_container_width=True)
+    choice = st.radio("Select Machine Learning Algorithm", MODEL_CHOICES, key="pg_batch_algorithm")
+    algorithms = scanner_models(choice)
+
+    import hashlib
+    signature = (hashlib.sha256(uploaded.getbuffer()).hexdigest(), url_column, label_column, choice)
+    saved = st.session_state.get("pg_batch_result")
+    if saved is not None and saved["signature"] != signature:
+        st.session_state.pop("pg_batch_result", None)
+    if st.button("🔍 Analyse Dataset", key="pg_batch_analyse", use_container_width=True):
+        st.session_state.pop("pg_batch_result", None)
+        bar = st.progress(0, text="Reading the dataset...")
+        try:
+            uploaded.seek(0)
+            source = pd.read_csv(uploaded, usecols=[url_column] + ([label_column] if label_column is not None else []),
+                                 nrows=MAX_BATCH_ROWS + 1, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+            if source.empty or len(source) > MAX_BATCH_ROWS:
+                st.warning(f"Upload between 1 and {MAX_BATCH_ROWS:,} rows.")
+                return
+            result = build_batch_results(source, url_column, label_column, algorithms, bar)
+            export = export_batch_csv(result)
+            st.session_state.pg_batch_result = {"signature": signature, "result": result,
+                                                 "algorithms": algorithms, "export": export}
+        except FileNotFoundError as exc:
+            st.error(str(exc) + ". Upload the model beside app_multipage.py.")
+        except Exception:
+            st.error("Dataset analysis failed. Check the CSV format and saved model files.")
+        finally:
+            bar.empty()
+    saved = st.session_state.get("pg_batch_result")
+    if saved is not None and saved["signature"] == signature:
+        show_batch_results(saved["result"], saved["algorithms"], saved["export"])
+        st.button("Clear Batch Results", key="pg_batch_clear",
+                  on_click=lambda: st.session_state.pop("pg_batch_result", None))
 
 
 def page_scanner():
-   st.title("🔍 URL Security Scanner")
-   st.write("Analyse a website address before visiting.")
-   with st.form("pg_scan_form", clear_on_submit=False):
-       raw = st.text_input(
-           "Enter Website URL:",
-           placeholder="https://www.example.com",
-           key="pg_url",
-           max_chars=8192
-       )
-       submit = st.form_submit_button(
-           "🔍 Check URL",
-           use_container_width=True
-       )
-   if submit:
-       st.session_state.pg_last = None
-       try:
-           url, origin, is_http = validate_url(raw)
-       except ValueError as exc:
-           st.warning(str(exc))
-       else:
-           try:
-               model = load_model(
-                   str(MODEL_PATH),
-                   MODEL_PATH.stat().st_mtime_ns
-               )
-               # Original ML prediction
-               raw_predicted = model.predict([url])[0]
-               if raw_predicted not in (0, 1):
-                   raise ValueError("Unexpected class")
-               # Exact trusted Pearson origin
-               trusted_match = (
-                   origin.lower().rstrip("/")
-                   == "https://learninghubprogress.pearson.com"
-               )
-               # Final prediction
-               predicted = 1 if trusted_match else raw_predicted
-               # Model confidence
-               score = "Not available"
-               if hasattr(model, "predict_proba"):
-                   probs = model.predict_proba([url])[0]
-                   score = float(
-                       probs[list(model.classes_).index(raw_predicted)]
-                   ) * 100
-               raw_label = (
-                   "Potential Phishing"
-                   if raw_predicted == 0
-                   else "Legitimate"
-               )
-               record = {
-                   "Website origin": origin,
-                   "HTTP Warning": "Yes" if is_http else "No",
-                   "Prediction": (
-                       "Potential Phishing"
-                       if predicted == 0
-                       else "Legitimate"
-                   ),
-                   "Model prediction": raw_label,
-                   "Model score": score,
-                   "Detection note": (
-                       "Trusted Pearson host matched"
-                       if trusted_match else ""
-                   )
-               }
-               st.session_state.pg_last = record
-               st.session_state.pg_history = (
-                   st.session_state.pg_history + [record]
-               )[-200:]
-           except FileNotFoundError:
-               st.error(
-                   "Model file missing. Put phishing_url_model.pkl "
-                   "next to this Python file."
-               )
-           except Exception:
-               st.error(
-                   "Prediction failed. Check the saved model "
-                   "and installed library versions."
-               )
-   if st.session_state.pg_last is not None:
-       show_prediction(st.session_state.pg_last)
-   st.caption(
-       "History retains up to 200 scans in this browser session. "
-       "Only the website origin is recorded, not the path, query or fragment."
-   )
-   st.button(
-       "View Scan History →",
-       on_click=go_to,
-       args=("Scan History",),
-       use_container_width=True
-   )
+    st.title("🔍 URL Security Scanner")
+    st.write("Analyse a website address or a CSV dataset before visiting.")
+    st.caption("The Model Performance page contains previously recorded research results. "
+               "Use a labelled, held-out CSV to evaluate the currently loaded models.")
+    single_tab, csv_tab = st.tabs(["🔍 Single URL Scan", "📂 Upload CSV"])
+    with single_tab:
+        page_single_scan()
+    with csv_tab:
+        page_batch_scan()
+    st.caption("Predictions are based on URL text only and do not guarantee website safety. "
+               "Single-scan history retains up to 200 model results in this browser session; "
+               "only website origins are recorded, not paths, queries or fragments. "
+               "Batch results stay separate and can be downloaded.")
+    st.button("View Scan History →", on_click=go_to, args=("Scan History",), use_container_width=True)
+
+
 def page_history():
     st.title("🕒 Scan History")
     st.write("Review and manage your previous URL scans.")
-    records = st.session_state.pg_history
     records = [
-   {
-       **r,
-       "Website origin": r.get("Website origin", "Unknown URL"),
-       "Prediction": r.get("Prediction", "Unknown"),
-       "HTTP Warning": r.get("HTTP Warning", "No"),
-       "Model score": r.get("Model score", None),
-   }
-   for r in records
-   if isinstance(r, dict)
-]
+        {
+            **r,
+            "Website origin": str(r.get("Website origin", "Unknown URL")),
+            "Prediction": r.get("Prediction", "Unknown"),
+            "HTTP Warning": r.get("HTTP Warning", "No"),
+            "Model score": r.get("Model score", None),
+            "Scanned at": str(r.get("Scanned at", "Time unavailable")),
+        }
+        for r in st.session_state.pg_history if isinstance(r, dict)
+    ]
     a,b,c,d = st.columns(4)
     a.metric("Total Scans", len(records))
     b.metric("Legitimate", sum(r["Prediction"] == "Legitimate" for r in records))
@@ -316,7 +684,7 @@ def page_history():
         tag = '<span class="pg-tag" style="background:#fee2e2;color:#991b1b">⚠ Potential Phishing</span>' if phishing else '<span class="pg-tag" style="background:#dcfce7;color:#166534">✓ Legitimate</span>'
         http = '<span class="pg-tag" style="background:#fef3c7;color:#92400e">⚠ HTTP warning</span>' if r["HTTP Warning"] == "Yes" else ""
         score = f' · Model score {r["Model score"]:.1f}%' if isinstance(r["Model score"], (int,float)) else ""
-        html(f'<div class="pg-record"><div class="url">🌐 {escape(r.get["Website origin", "Unknown URL"])}</div>{tag}{http}<div class="time">{escape(r["Scanned at"])}{score}</div></div>')
+        html(f'<div class="pg-record"><div class="url">🌐 {escape(r["Website origin"])}</div>{tag}{http}<div class="time">{escape(r["Scanned at"])}{score}</div></div>')
     a,b = st.columns(2)
     a.download_button("⬇ Download CSV", data=csv_text(shown), file_name="phishguard_scan_history.csv", mime="text/csv", disabled=not shown, use_container_width=True)
     if b.button("🗑 Clear History", disabled=not records, use_container_width=True):
@@ -327,7 +695,8 @@ def page_history():
         a.button("Yes, clear all", on_click=clear_history, use_container_width=True)
         b.button("Cancel", on_click=lambda: st.session_state.update(pg_clear=False), use_container_width=True)
     st.caption("🔒 Session-only history. The latest 200 records are kept separately for each browser session; refreshing or closing the session may erase them. Export first if needed. Only origins are stored; downloads contain the currently filtered records.")
-    
+
+
 def page_performance():
    import pandas as pd
    st.title("📊 Model Performance")
@@ -472,6 +841,7 @@ def page_performance():
        "80/20 train-test evaluation."
    )
 
+
 def page_safety():
     st.title("🛡️ Stay Safe Online")
     st.write("Learn to recognise suspicious links and protect your information.")
@@ -567,3 +937,4 @@ with st.sidebar:
 html('<div class="pg-brand"><strong>🛡️ PhishGuard</strong><small>Phishing URL Detection System · Machine Learning &amp; Cybersecurity</small></div>')
 {"Home":page_home, "URL Scanner":page_scanner, "Scan History":page_history, "Model Performance":page_performance, "Safety Tips":page_safety, "Feedback":page_feedback, "About":page_about}[page]()
 html('<div class="pg-footer">PhishGuard | Computing Research Project<br>Stay Alert. Stay Protected.<br>Predictions do not guarantee website safety.</div>')
+
