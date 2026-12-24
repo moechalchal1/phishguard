@@ -313,6 +313,21 @@ def label_prediction(value):
     raise ValueError("Unexpected model class; expected 0 or 1.")
 
 
+def model_risk_reason(algorithm):
+    return f"{algorithm} predicted potential phishing."
+
+
+def overall_risk(analysis, predictions):
+    """Conservative display policy; leave the URL indicator score unchanged."""
+    flagged = [name for name, prediction in predictions.items()
+               if prediction == "Potential Phishing"]
+    return {
+        "risk_level": "High" if flagged else analysis["risk_level"],
+        "risk_score": analysis["risk_score"],
+        "reasons": [model_risk_reason(name) for name in flagged] + analysis["reasons"],
+    }
+
+
 def show_prediction(record):
     st.subheader(record["Algorithm"])
     if record["HTTP Warning"] == "Yes":
@@ -321,7 +336,8 @@ def show_prediction(record):
         html('''<div class="pg-warning"><div class="big">⚠️ WARNING!</div><div class="sub">Potential Phishing URL Detected!</div><div class="body">Do not enter passwords, bank details or personal information without independently verifying the website.</div></div>''')
     else:
         html('<div class="pg-ok"><strong>✅ Predicted Legitimate</strong><br>The selected model classified this URL as legitimate.</div>')
-    st.caption("Scanned origin: " + record["Website origin"])
+    # Display suspicious origins as escaped text, never as clickable links.
+    html(f'<div class="pg-muted">Scanned origin: {escape(record["Website origin"])}</div>')
     if record.get("Detection note"):
         st.caption(record["Detection note"])
 
@@ -333,13 +349,13 @@ def show_risk(analysis):
               "Medium": ("#fef3c7", "#92400e"),
               "High": ("#fee2e2", "#991b1b")}
     background, foreground = colors[level]
-    html(f'<div class="pg-card" style="background:{background};color:{foreground};border-color:{foreground}"><strong>Risk Level: {level} (Indicator Score: {score})</strong></div>')
+    html(f'<div class="pg-card" style="background:{background};color:{foreground};border-color:{foreground}"><strong>Overall Risk Level: {level}</strong><br>URL Indicator Score: {score}</div>')
     st.subheader("🔍 Reasons / Detected Risk Indicators")
     for reason in analysis["reasons"]:
         st.write("• " + reason)
-    st.caption("Low: 0–1 points · Medium: 2–3 · High: 4+. "
-               "The rule-based risk assessment is separate from the ML predictions; "
-               "the indicators are not explanations of the model's internal decision. "
+    st.caption("Overall risk is High if any selected model predicts phishing or the URL indicator score is 4+. "
+               "Otherwise Medium: 2–3 points; Low: 0–1 points. "
+               "The indicator score measures URL-text rules only; it is not a probability or a model explanation. "
                "Low risk does not prove safety. No live website or certificate checks are performed.")
 
 
@@ -377,12 +393,14 @@ def page_single_scan():
                         "Detection note": analysis["trusted_note"],
                         "Scanned at": local_time(),
                     })
+                risk = overall_risk(analysis, {r["Algorithm"]: r["Prediction"] for r in records})
+                for record in records:
+                    record["Risk Level"] = risk["risk_level"]
+                    record["Reasons"] = "; ".join(risk["reasons"])
                 st.session_state.pg_history = (st.session_state.pg_history + records)[-200:]
                 st.session_state.pg_last = {
                     "records": records,
-                    "risk": {
-                        key: analysis[key] for key in ("risk_level", "risk_score", "reasons")
-                    }
+                    "risk": risk
                 }
             except FileNotFoundError as exc:
                 st.error(str(exc) + ". Upload the model beside app_multipage.py.")
@@ -462,6 +480,12 @@ def build_batch_results(source, url_column, label_column, algorithms, progress=N
                     progress.progress(min(100, 20 + int(80 * done / max(1, total_steps))),
                                       text=f"Predicting with {algorithm}: {min(start + len(chunk), len(inputs)):,} / {len(inputs):,}")
         result[algorithm] = outcomes
+        # A phishing prediction by any selected algorithm raises overall risk.
+        flagged = result[algorithm].eq("Potential Phishing")
+        result.loc[flagged, "Risk Level"] = "High"
+        result.loc[flagged, "Reasons"] = (
+            result.loc[flagged, "Reasons"] + "; " + model_risk_reason(algorithm)
+        )
     if progress is not None:
         progress.progress(100, text="Analysis completed.")
     return result
@@ -523,10 +547,11 @@ def show_batch_results(result, algorithms, export_bytes):
         both_valid = (result[algorithms[0]] != "Invalid URL") & (result[algorithms[1]] != "Invalid URL")
         disagreements = int((both_valid & (result[algorithms[0]] != result[algorithms[1]])).sum())
         st.caption(f"Models disagree on {disagreements:,} successfully scanned URL records.")
-    st.markdown("**Rule-based risk distribution**")
+    st.markdown("**Overall risk distribution**")
     risk_counts = result["Risk Level"].value_counts().reindex(["Low", "Medium", "High", "Not assessed"], fill_value=0)
     st.bar_chart(risk_counts.rename("URLs"))
-    st.caption("Risk indicators are shared across models and are not a measure of model confidence.")
+    st.caption("Any potential phishing prediction results in High overall risk. "
+               "URL indicator scores are separate from model confidence.")
 
     st.subheader("Detailed Scan Results")
     filter_model = st.selectbox("Filter by algorithm", algorithms, key="pg_batch_filter_model")
@@ -637,6 +662,11 @@ def page_batch_scan():
 
 
 def page_scanner():
+    # Do not display cached results made with the previous risk policy.
+    if st.session_state.get("pg_scanner_risk_version") != 2:
+        st.session_state.pg_last = None
+        st.session_state.pop("pg_batch_result", None)
+        st.session_state.pg_scanner_risk_version = 2
     st.title("🔍 URL Security Scanner")
     st.write("Analyse a website address or a CSV dataset before visiting.")
     st.caption("The Model Performance page contains previously recorded research results. "
